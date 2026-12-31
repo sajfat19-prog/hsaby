@@ -152,14 +152,35 @@ class OrderPage extends StatefulWidget {
 
 class _OrderPageState extends State<OrderPage> {
   String? gov;
-  String? size;
+  final Map<String, int> qty = {};
   final priceCtrl = TextEditingController();
 
   int get delivery => gov == null ? 0 : deliveryPrice(gov!);
-  int get print => size == null ? 0 : sizes[size]!;
+  int get print {
+    int s = 0;
+    qty.forEach((k, v) => s += sizes[k]! * v);
+    return s;
+  }
+
+  int get count {
+    int s = 0;
+    qty.forEach((k, v) => s += v);
+    return s;
+  }
+
   int get price => int.tryParse(priceCtrl.text) ?? 0;
   int get cost => delivery + print;
   int get result => widget.cash ? price - delivery - print : -cost;
+
+  void _add(String s) => setState(() => qty[s] = (qty[s] ?? 0) + 1);
+  void _remove(String s) => setState(() {
+        final v = (qty[s] ?? 0) - 1;
+        if (v <= 0) {
+          qty.remove(s);
+        } else {
+          qty[s] = v;
+        }
+      });
 
   @override
   Widget build(BuildContext context) {
@@ -176,21 +197,40 @@ class _OrderPageState extends State<OrderPage> {
                 .toList(),
             onChanged: (v) => setState(() => gov = v),
           ),
-          const SizedBox(height: 16),
-          DropdownButtonFormField<String>(
-            decoration: const InputDecoration(labelText: 'القياس'),
-            value: size,
-            items: sizes.keys
-                .map((s) => DropdownMenuItem(value: s, child: Text(s)))
-                .toList(),
-            onChanged: (v) => setState(() => size = v),
-          ),
+          const SizedBox(height: 20),
+          const Text('القياسات والعدد', style: TextStyle(fontSize: 18)),
+          const SizedBox(height: 8),
+          ...sizes.keys.map((s) => Card(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                          child: Text('$s  (${sizes[s]})',
+                              style: const TextStyle(fontSize: 17))),
+                      IconButton(
+                          onPressed: (qty[s] ?? 0) == 0 ? null : () => _remove(s),
+                          icon: const Icon(Icons.remove_circle_outline)),
+                      SizedBox(
+                          width: 30,
+                          child: Text('${qty[s] ?? 0}',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                  fontSize: 20, fontWeight: FontWeight.bold))),
+                      IconButton(
+                          onPressed: () => _add(s),
+                          icon: const Icon(Icons.add_circle_outline)),
+                    ],
+                  ),
+                ),
+              )),
           if (widget.cash) ...[
             const SizedBox(height: 16),
             TextField(
               controller: priceCtrl,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'سعر اللوحة'),
+              decoration:
+                  const InputDecoration(labelText: 'سعر الطلب الكلي'),
               onChanged: (_) => setState(() {}),
             ),
           ],
@@ -211,7 +251,8 @@ class _OrderPageState extends State<OrderPage> {
           SizedBox(
             height: 56,
             child: ElevatedButton(
-              onPressed: (gov == null || size == null ||
+              onPressed: (gov == null ||
+                      count == 0 ||
                       (widget.cash && priceCtrl.text.isEmpty))
                   ? null
                   : () => Navigator.pop(context, result),
