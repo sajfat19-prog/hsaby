@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:intl/intl.dart';
+import 'database_helper.dart';
+import 'history_page.dart';
+import 'order.dart';
 
 void main() => runApp(const MyApp());
 
@@ -24,6 +27,16 @@ int deliveryPrice(String gov) {
   if (gov == 'بابل') return 4000;
   return 6000;
 }
+
+int? parseAmount(String s) {
+  const ar = '٠١٢٣٤٥٦٧٨٩';
+  for (var i = 0; i < 10; i++) {
+    s = s.replaceAll(ar[i], '$i');
+  }
+  return int.tryParse(s.replaceAll(',', '').trim());
+}
+
+String fmtDate(DateTime d) => DateFormat('yyyy/MM/dd  HH:mm').format(d);
 
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
@@ -57,35 +70,37 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _load() async {
-    final p = await SharedPreferences.getInstance();
-    setState(() => total = p.getInt('total') ?? 0);
+    final t = await DatabaseHelper.instance.total();
+    setState(() => total = t);
   }
 
-  Future<void> _change(int delta) async {
-    final p = await SharedPreferences.getInstance();
-    setState(() => total += delta);
-    await p.setInt('total', total);
+  Future<void> _open(Widget page) async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+    _load();
   }
 
   Future<void> _reset() async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('تصفير السعر الصافي؟'),
+        title: const Text('حذف كل الطلبات وتصفير الصافي؟'),
+        content: const Text('هذا يحذف السجل كله ولا يمكن التراجع.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(c, false),
               child: const Text('إلغاء')),
           TextButton(
               onPressed: () => Navigator.pop(c, true),
-              child: const Text('تصفير')),
+              child: const Text('حذف الكل')),
         ],
       ),
     );
     if (ok == true) {
-      final p = await SharedPreferences.getInstance();
-      setState(() => total = 0);
-      await p.setInt('total', 0);
+      final all = await DatabaseHelper.instance.all();
+      for (final o in all) {
+        await DatabaseHelper.instance.delete(o.id!);
+      }
+      _load();
     }
   }
 
@@ -95,6 +110,9 @@ class _HomePageState extends State<HomePage> {
       appBar: AppBar(
         title: const Text('حساب الطلبات'),
         actions: [
+          IconButton(
+              onPressed: () => _open(const HistoryPage()),
+              icon: const Icon(Icons.history)),
           IconButton(onPressed: _reset, icon: const Icon(Icons.refresh)),
         ],
       ),
@@ -108,23 +126,16 @@ class _HomePageState extends State<HomePage> {
                 style:
                     const TextStyle(fontSize: 38, fontWeight: FontWeight.bold)),
             const SizedBox(height: 40),
-            _bigButton('النقدي', Colors.green, () async {
-              final r = await Navigator.push<int>(context,
-                  MaterialPageRoute(builder: (_) => const OrderPage(cash: true)));
-              if (r != null) _change(r);
-            }),
+            _bigButton('النقدي', Colors.green,
+                () => _open(const OrderPage(cash: true))),
             const SizedBox(height: 16),
-            _bigButton('الإلكتروني', Colors.orange, () async {
-              final r = await Navigator.push<int>(context,
-                  MaterialPageRoute(builder: (_) => const OrderPage(cash: false)));
-              if (r != null) _change(r);
-            }),
+            _bigButton('الإلكتروني', Colors.orange,
+                () => _open(const OrderPage(cash: false))),
             const SizedBox(height: 16),
-            _bigButton('مسواق', Colors.blue, () async {
-              final r = await Navigator.push<int>(context,
-                  MaterialPageRoute(builder: (_) => const MaswaqPage()));
-              if (r != null) _change(r);
-            }),
+            _bigButton('مسواق', Colors.blue, () => _open(const MaswaqPage())),
+            const SizedBox(height: 16),
+            _bigButton('سجل الطلبات', Colors.grey.shade700,
+                () => _open(const HistoryPage())),
           ],
         ),
       ),
@@ -145,185 +156,52 @@ class _HomePageState extends State<HomePage> {
 
 class OrderPage extends StatefulWidget {
   final bool cash;
-  const OrderPage({super.key, required this.cash});
+  final Order? order;
+  const OrderPage({super.key, required this.cash, this.order});
   @override
   State<OrderPage> createState() => _OrderPageState();
 }
 
 class _OrderPageState extends State<OrderPage> {
   String? gov;
-  final Map<String, int> qty = {};
+  String? size;
+  late DateTime date;
   final priceCtrl = TextEditingController();
+  final noteCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    final o = widget.order;
+    if (o != null) {
+      gov = o.gov;
+      size = o.size;
+      date = o.date;
+      noteCtrl.text = o.note;
+      if (widget.cash) priceCtrl.text = '${o.price}';
+    } else {
+      date = DateTime.now();
+    }
+  }
 
   int get delivery => gov == null ? 0 : deliveryPrice(gov!);
-  int get print {
-    int s = 0;
-    qty.forEach((k, v) => s += sizes[k]! * v);
-    return s;
-  }
-
-  int get count {
-    int s = 0;
-    qty.forEach((k, v) => s += v);
-    return s;
-  }
-
-  int get price => int.tryParse(priceCtrl.text) ?? 0;
+  int get print => size == null ? 0 : sizes[size]!;
+  int get price => parseAmount(priceCtrl.text) ?? 0;
   int get cost => delivery + print;
   int get result => widget.cash ? price - delivery - print : -cost;
 
-  void _add(String s) => setState(() => qty[s] = (qty[s] ?? 0) + 1);
-  void _remove(String s) => setState(() {
-        final v = (qty[s] ?? 0) - 1;
-        if (v <= 0) {
-          qty.remove(s);
-        } else {
-          qty[s] = v;
-        }
-      });
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.cash ? 'النقدي' : 'الإلكتروني')),
-      body: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          DropdownButtonFormField<String>(
-            decoration: const InputDecoration(labelText: 'المحافظة'),
-            value: gov,
-            items: governorates
-                .map((g) => DropdownMenuItem(value: g, child: Text(g)))
-                .toList(),
-            onChanged: (v) => setState(() => gov = v),
-          ),
-          const SizedBox(height: 20),
-          const Text('القياسات والعدد', style: TextStyle(fontSize: 18)),
-          const SizedBox(height: 8),
-          ...sizes.keys.map((s) => Card(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                  child: Row(
-                    children: [
-                      Expanded(
-                          child: Text('$s  (${sizes[s]})',
-                              style: const TextStyle(fontSize: 17))),
-                      IconButton(
-                          onPressed: (qty[s] ?? 0) == 0 ? null : () => _remove(s),
-                          icon: const Icon(Icons.remove_circle_outline)),
-                      SizedBox(
-                          width: 30,
-                          child: Text('${qty[s] ?? 0}',
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                  fontSize: 20, fontWeight: FontWeight.bold))),
-                      IconButton(
-                          onPressed: () => _add(s),
-                          icon: const Icon(Icons.add_circle_outline)),
-                    ],
-                  ),
-                ),
-              )),
-          if (widget.cash) ...[
-            const SizedBox(height: 16),
-            TextField(
-              controller: priceCtrl,
-              keyboardType: TextInputType.number,
-              decoration:
-                  const InputDecoration(labelText: 'سعر الطلب الكلي'),
-              onChanged: (_) => setState(() {}),
-            ),
-          ],
-          const SizedBox(height: 24),
-          Text('التوصيل: $delivery', style: const TextStyle(fontSize: 18)),
-          if (widget.cash)
-            Text('الحساب بعد خصم التوصيل: ${price - delivery}',
-                style: const TextStyle(fontSize: 18)),
-          Text('خصم مصطفى: $print', style: const TextStyle(fontSize: 18)),
-          const SizedBox(height: 12),
-          Text(
-            widget.cash
-                ? 'الحساب الصافي: $result'
-                : 'يُطرح من الصافي: $cost',
-            style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 24),
-          SizedBox(
-            height: 56,
-            child: ElevatedButton(
-              onPressed: (gov == null ||
-                      count == 0 ||
-                      (widget.cash && priceCtrl.text.isEmpty))
-                  ? null
-                  : () => Navigator.pop(context, result),
-              child: const Text('إضافة', style: TextStyle(fontSize: 22)),
-            ),
-          ),
-        ],
-      ),
+  Future<void> _save() async {
+    final o = Order(
+      id: widget.order?.id,
+      type: widget.cash ? 'cash' : 'electronic',
+      gov: gov,
+      size: size,
+      price: widget.cash ? price : 0,
+      delivery: delivery,
+      print: print,
+      result: result,
+      note: noteCtrl.text,
+      date: date,
     );
-  }
-}
-
-class MaswaqPage extends StatefulWidget {
-  const MaswaqPage({super.key});
-  @override
-  State<MaswaqPage> createState() => _MaswaqPageState();
-}
-
-class _MaswaqPageState extends State<MaswaqPage> {
-  final ctrl = TextEditingController();
-
-  @override
-  Widget build(BuildContext context) {
-    final v = int.tryParse(ctrl.text) ?? 0;
-    return Scaffold(
-      appBar: AppBar(title: const Text('مسواق')),
-      body: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          children: [
-            TextField(
-              controller: ctrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'المبلغ'),
-              onChanged: (_) => setState(() {}),
-            ),
-            const SizedBox(height: 30),
-            Row(
-              children: [
-                Expanded(
-                  child: SizedBox(
-                    height: 60,
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.green,
-                          foregroundColor: Colors.white),
-                      onPressed:
-                          v == 0 ? null : () => Navigator.pop(context, v),
-                      child: const Text('جمع', style: TextStyle(fontSize: 22)),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: SizedBox(
-                    height: 60,
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.red,
-                          foregroundColor: Colors.white),
-                      onPressed:
-                          v == 0 ? null : () => Navigator.pop(context, -v),
-                      child: const Text('طرح', style: TextStyle(fontSize: 22)),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
+    if (widget.order == null) {
+      await D
